@@ -1,0 +1,8 @@
+{
+  "name": "null.ai",
+  "description": "The minimalist, powerful voice-to-voice AI assistant.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": []
+}
