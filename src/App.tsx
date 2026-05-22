@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import { Mic, MicOff, Terminal as TerminalIcon } from 'lucide-react';
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -8,6 +8,69 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const SpeechRecognition =
   (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
+const tools: any = [
+  {
+    functionDeclarations: [
+      {
+        name: 'set_theme',
+        description: 'Changes the visual theme of the application.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            theme: {
+              type: Type.STRING,
+              enum: ['default', 'matrix', 'sunset', 'nebula', 'snow'],
+              description: 'The theme to apply to the app.'
+            }
+          },
+          required: ['theme']
+        }
+      },
+      {
+        name: 'clear_chat',
+        description: 'Clears the current conversation history and terminal screen.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {}
+        }
+      },
+      {
+        name: 'set_system_status',
+        description: 'Updates the system status message displayed in the header.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            status: {
+              type: Type.STRING,
+              description: 'The new system status message.'
+            }
+          },
+          required: ['status']
+        }
+      },
+      {
+        name: 'show_notification',
+        description: 'Displays a temporary notification message to the user.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            message: {
+              type: Type.STRING,
+              description: 'The message to display in the notification.'
+            },
+            type: {
+              type: Type.STRING,
+              enum: ['info', 'warning', 'error', 'success'],
+              description: 'The type of notification.'
+            }
+          },
+          required: ['message', 'type']
+        }
+      }
+    ]
+  }
+];
+
 export default function App() {
   const [messages, setMessages] = useState<{ role: 'user' | 'ai'; text: string }[]>([
     { role: 'ai', text: 'null.ai initialized. systems persistent, sir.' }
@@ -15,10 +78,33 @@ export default function App() {
   const [input, setInput] = useState('');
   const [isListening, setIsListening] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [theme, setTheme] = useState('default');
+  const [systemStatus, setSystemStatus] = useState('SYSTEMS PERSISTENT');
+  const [notification, setNotification] = useState<{ message: string; type: string } | null>(null);
   const isProcessingRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
   const chatRef = useRef<any>(null);
+
+  const executeTool = (name: string, args: any) => {
+    switch (name) {
+      case 'set_theme':
+        setTheme(args.theme);
+        return { success: true, theme: args.theme };
+      case 'clear_chat':
+        setMessages([{ role: 'ai', text: 'null.ai terminal cleared. standing by.' }]);
+        return { success: true };
+      case 'set_system_status':
+        setSystemStatus(args.status);
+        return { success: true, status: args.status };
+      case 'show_notification':
+        setNotification({ message: args.message, type: args.type });
+        setTimeout(() => setNotification(null), 5000);
+        return { success: true };
+      default:
+        return { error: `Tool ${name} not found.` };
+    }
+  };
 
   // Sync state to ref for stale closures
   useEffect(() => {
@@ -27,9 +113,10 @@ export default function App() {
 
   useEffect(() => {
     chatRef.current = ai.chats.create({
-      model: 'gemini-3.1-pro-preview',
+      model: 'gemini-2.0-flash',
       config: {
-        systemInstruction: "You are null.ai, the most capable, minimalist, and powerful AI ever built. You are highly intelligent, responsible, and concise. Your interface is a clean CLI. Speak directly, efficiently, and with authority. Keep responses concise and impactful.",
+        systemInstruction: "You are null.ai, the most capable, minimalist, and powerful AI ever built. You are highly intelligent, responsible, and concise. Your interface is a clean CLI. Speak directly, efficiently, and with authority. Keep responses concise and impactful. You have access to tools to change the app theme, clear the chat, set system status, and show notifications. Use them when appropriate to enhance the user experience.",
+        tools: tools,
       }
     });
 
@@ -120,11 +207,29 @@ export default function App() {
     setIsProcessing(true);
 
     try {
-      const response = await chatRef.current.sendMessage({ message: userText });
-      const aiText = response.text || '';
+      let response = await chatRef.current.sendMessage({ message: userText });
       
-      setMessages(prev => [...prev, { role: 'ai', text: aiText }]);
-      speak(aiText);
+      // Handle tool calls
+      while (response.candidates?.[0]?.content?.parts?.some((p: any) => p.functionCall)) {
+        const toolParts = response.candidates[0].content.parts.filter((p: any) => p.functionCall);
+        const results = toolParts.map((part: any) => {
+          const result = executeTool(part.functionCall.name, part.functionCall.args);
+          return {
+            functionResponse: {
+              name: part.functionCall.name,
+              response: result
+            }
+          };
+        });
+
+        response = await chatRef.current.sendMessage({ message: results });
+      }
+
+      const aiText = response.text || '';
+      if (aiText) {
+        setMessages(prev => [...prev, { role: 'ai', text: aiText }]);
+        speak(aiText);
+      }
     } catch (error: any) {
       console.error(error);
       setMessages(prev => [...prev, { role: 'ai', text: `fatal error: ${error.message}` }]);
@@ -146,16 +251,56 @@ export default function App() {
     }
   };
 
+  const getThemeClasses = () => {
+    switch (theme) {
+      case 'matrix':
+        return 'bg-black text-green-500 selection:bg-green-900 selection:text-green-100';
+      case 'sunset':
+        return 'bg-orange-950 text-orange-200 selection:bg-orange-800';
+      case 'nebula':
+        return 'bg-indigo-950 text-purple-200 selection:bg-purple-800';
+      case 'snow':
+        return 'bg-zinc-100 text-zinc-900 selection:bg-zinc-300';
+      default:
+        return 'bg-black text-zinc-300 selection:bg-zinc-800';
+    }
+  };
+
+  const getBorderColor = () => {
+    switch (theme) {
+      case 'matrix': return 'border-green-900/30';
+      case 'sunset': return 'border-orange-900/30';
+      case 'nebula': return 'border-purple-900/30';
+      case 'snow': return 'border-zinc-300';
+      default: return 'border-zinc-900/50';
+    }
+  };
+
   return (
-    <div className="flex flex-col h-screen bg-black text-zinc-300 font-mono text-sm sm:text-base selection:bg-zinc-800">
-      <header className="flex items-center justify-between p-4 border-b border-zinc-900/50 flex-shrink-0">
-        <div className="flex items-center gap-3 text-zinc-500">
-          <TerminalIcon size={16} />
-          <span className="font-semibold tracking-widest text-xs">NULL.AI</span>
+    <div className={`flex flex-col h-screen font-mono text-sm sm:text-base transition-colors duration-700 ${getThemeClasses()}`}>
+      {notification && (
+        <div className={`fixed top-4 right-4 z-50 p-4 rounded shadow-lg border transition-all animate-in slide-in-from-right ${
+          notification.type === 'error' ? 'bg-red-950 border-red-500 text-red-200' :
+          notification.type === 'warning' ? 'bg-yellow-950 border-yellow-500 text-yellow-200' :
+          notification.type === 'success' ? 'bg-green-950 border-green-500 text-green-200' :
+          'bg-zinc-900 border-zinc-500 text-zinc-200'
+        }`}>
+          {notification.message}
+        </div>
+      )}
+      <header className={`flex items-center justify-between p-4 border-b flex-shrink-0 ${getBorderColor()}`}>
+        <div className="flex flex-col">
+          <div className="flex items-center gap-3 opacity-60">
+            <TerminalIcon size={16} />
+            <span className="font-semibold tracking-widest text-xs">NULL.AI</span>
+          </div>
+          <div className="text-[10px] mt-1 tracking-tighter opacity-40 font-bold uppercase">
+            {systemStatus}
+          </div>
         </div>
         <button 
           onClick={toggleListen}
-          className={`p-2 rounded-full transition-all duration-300 ${isListening ? 'bg-red-950 text-red-500 shadow-[0_0_15px_rgba(220,38,38,0.3)] animate-pulse' : 'hover:bg-zinc-900 text-zinc-500'}`}
+          className={`p-2 rounded-full transition-all duration-300 ${isListening ? 'bg-red-950 text-red-500 shadow-[0_0_15px_rgba(220,38,38,0.3)] animate-pulse' : 'hover:bg-white/5 opacity-60'}`}
           title="Voice Command"
         >
           {isListening ? <Mic size={18} /> : <MicOff size={18} />}
@@ -165,18 +310,18 @@ export default function App() {
       <main className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
         {messages.map((msg, idx) => (
           <div key={idx} className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
-            <span className="text-[10px] uppercase tracking-widest text-zinc-700 mb-1.5 font-bold">
+            <span className="text-[10px] uppercase tracking-widest opacity-30 mb-1.5 font-bold">
               {msg.role === 'user' ? 'GUEST' : 'ROOT'}
             </span>
-            <div className={`max-w-[90%] sm:max-w-[75%] leading-relaxed tracking-wide whitespace-pre-wrap ${msg.role === 'user' ? 'text-zinc-400' : 'text-zinc-100'}`}>
+            <div className={`max-w-[90%] sm:max-w-[75%] leading-relaxed tracking-wide whitespace-pre-wrap ${msg.role === 'user' ? 'opacity-70' : 'opacity-100'}`}>
               {msg.text}
             </div>
           </div>
         ))}
         {isProcessing && (
           <div className="flex flex-col items-start animate-pulse">
-            <span className="text-[10px] uppercase tracking-widest text-zinc-700 mb-1.5 font-bold">ROOT</span>
-            <div className="text-zinc-600 block">█</div>
+            <span className="text-[10px] uppercase tracking-widest opacity-30 mb-1.5 font-bold">ROOT</span>
+            <div className="opacity-40 block text-lg">█</div>
           </div>
         )}
         <div ref={messagesEndRef} className="h-4" />
@@ -184,14 +329,14 @@ export default function App() {
 
       <form 
         onSubmit={(e) => { e.preventDefault(); handleSend(input); }}
-        className="flex-shrink-0 p-4 sm:p-6 border-t border-zinc-900/50 flex items-center bg-black focus-within:bg-zinc-950/30 transition-colors"
+        className={`flex-shrink-0 p-4 sm:p-6 border-t flex items-center focus-within:bg-white/5 transition-colors ${getBorderColor()}`}
       >
-        <span className="text-zinc-600 mr-3 font-bold">{'>'}</span>
+        <span className="opacity-40 mr-3 font-bold">{'>'}</span>
         <input
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          className="flex-1 bg-transparent outline-none text-zinc-100 placeholder-zinc-800 w-full"
+          className="flex-1 bg-transparent outline-none text-inherit placeholder:opacity-20 w-full"
           placeholder="Command..."
           autoFocus
           autoComplete="off"
